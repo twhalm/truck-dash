@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="description" content="A quiet dashboard for a truck with a WiCAN Pro.">
+<title>Truck Dash</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preload" href="b612.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" href="icon-192.png">
+<style>
+@font-face{font-family:B612;src:url(b612.woff2) format("woff2")}
+:root{--ink:#f2f1ec;--dim:#8d8c86;--line:#2a2a28;--warn:#ffb02e;color-scheme:dark}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#000;color:var(--ink);font-family:B612,system-ui,sans-serif;-webkit-tap-highlight-color:transparent;overscroll-behavior:none}
+body{user-select:none;-webkit-user-select:none}
+button,select{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;text-align:left;cursor:pointer}
+:focus-visible{outline:2px solid var(--ink);outline-offset:6px;border-radius:4px}
+#dash{height:100dvh;min-height:440px;display:grid;grid-template-rows:1.55fr 1fr 1fr auto;
+  padding:calc(20px + env(safe-area-inset-top)) 28px calc(14px + env(safe-area-inset-bottom));--u:min(1vw,.52dvh)}
+.cell{display:flex;flex-direction:column;justify-content:center;align-items:flex-start;min-width:0}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.num{line-height:.95;margin-left:-.07em;font-size:calc(var(--u)*17);letter-spacing:-.03em;white-space:nowrap}
+.big .num{font-size:calc(var(--u)*47);letter-spacing:-.05em}
+.mid .num{font-size:calc(var(--u)*25);letter-spacing:-.04em}
+.lab{margin-top:10px;font-size:18px;line-height:1.3;color:var(--dim)}
+.big .lab{font-size:20px}
+.off .num{color:#55544f}
+.hot .num{color:var(--warn)}
+#foot{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:48px}
+#state{font-size:14px;color:var(--dim);min-height:48px;padding-right:16px;display:flex;align-items:center}
+#acts{display:flex;gap:22px;align-items:center}
+.go{border:1.5px solid var(--ink);border-radius:999px;min-height:48px;padding:0 22px;font-size:16px}
+.txt{min-height:48px;font-size:16px;color:var(--dim);text-decoration:underline;text-underline-offset:4px}
+#msg{font-size:15px;line-height:1.45;color:var(--ink);padding-bottom:12px;max-width:36em}
+#msg:empty,[hidden]{display:none!important}
+@media (orientation:landscape){
+ #dash{min-height:0;grid-template-columns:1.25fr 1fr;grid-template-rows:1fr 1fr auto;column-gap:40px;--u:min(.56vw,1.15dvh)}
+ .big{grid-row:1/3}#foot{grid-column:1/3}}
+dialog{border:0;padding:0;background:#000;color:var(--ink);width:100%;height:100%;max-width:none;max-height:none}
+dialog::backdrop{background:#000}
+.set{max-width:520px;margin:auto;padding:calc(24px + env(safe-area-inset-top)) 28px 40px;user-select:text;-webkit-user-select:text}
+.set h1{font-size:24px;font-weight:400;margin-bottom:22px}
+.set h2{font-size:15px;font-weight:400;color:var(--dim);margin:30px 0 8px}
+.set label{display:grid;grid-template-columns:7.5em 1fr;align-items:center;gap:12px;border-top:1px solid var(--line);min-height:56px;font-size:16px}
+.set select{width:100%;min-height:44px;background:#000;border:0;font-size:16px;text-align:right}
+.set p{font-size:15px;line-height:1.5;color:var(--dim)}
+.row{display:flex;flex-wrap:wrap;gap:8px 24px;margin-top:8px}
+pre{font:12px/1.5 ui-monospace,monospace;color:var(--dim);white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;border-top:1px solid var(--line);padding-top:10px}
+</style>
+</head>
+<body>
+<main id="dash">
+  <button class="cell big" id="A" aria-label="Main reading"><span class="num">–</span><span class="lab"></span></button>
+  <button class="cell mid" id="B" aria-label="Second reading, tap to make it the main one"><span class="num">–</span><span class="lab"></span></button>
+  <div class="pair">
+    <div class="cell" id="cool"><span class="num">–</span><span class="lab">coolant</span></div>
+    <div class="cell" id="out"><span class="num">–</span><span class="lab">outside</span></div>
+  </div>
+  <div>
+    <p id="msg" role="status"></p>
+    <div id="foot"><button id="state" aria-label="Settings">Settings</button>
+      <div id="acts"><button class="txt" id="demo">Demo</button><button class="go" id="go">Connect</button></div></div>
+  </div>
+</main>
+<dialog id="dlg"><div class="set">
+  <h1>Settings</h1>
+  <div id="maps"></div>
+  <h2>Trip</h2><p id="tripinfo"></p>
+  <div class="row"><button class="txt" id="reset">Reset trip</button><button class="txt" id="drop">Disconnect</button></div>
+  <h2>Connection log</h2><pre id="log"></pre>
+  <div class="row"><button class="txt" id="copy">Copy log</button></div>
+  <div class="row" style="margin-top:28px"><button class="go" id="close">Done</button></div>
+</div></dialog>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const store={get(k,d){try{const v=localStorage.getItem("td."+k);return v==null?d:JSON.parse(v)}catch{return d}},set(k,v){try{localStorage.setItem("td."+k,JSON.stringify(v))}catch{}}};
+const logs=[];
+function log(s){logs.push(new Date().toTimeString().slice(0,8)+" "+s);if(logs.length>80)logs.shift();if($("dlg").open)$("log").textContent=logs.join("\n")}
+const say=s=>{$("msg").textContent=s||""};
+
+/* ---------- WiCAN HTTP over Bluetooth (protocol v2: BLE_HTTP_PROTOCOL.md) ---------- */
+const T={REQ:1,RSP:3,BODY:4,ABORT:5,CREDIT:6};
+class Tunnel{
+  constructor(tx){this.tx=tx;this.buf=new Uint8Array(0);this.seq=Math.random()*60000|0;this.job=null;this.q=Promise.resolve()}
+  write(type,seq,payload=new Uint8Array(0)){
+    const f=new Uint8Array(8+payload.length),d=new DataView(f.buffer);
+    f[0]=0x57;f[1]=2;f[2]=type;f[3]=0;d.setUint16(4,seq,true);d.setUint16(6,payload.length,true);f.set(payload,8);
+    /* Android runs one Bluetooth operation at a time, so writes queue */
+    const p=this.q.then(()=>this.tx.writeValueWithResponse(f));this.q=p.catch(()=>{});return p}
+  feed(dv){
+    const add=new Uint8Array(dv.buffer,dv.byteOffset,dv.byteLength),b=new Uint8Array(this.buf.length+add.length);
+    b.set(this.buf);b.set(add,this.buf.length);let i=0;
+    while(b.length-i>=8){
+      const len=b[i+6]|b[i+7]<<8;
+      if(b[i]!==0x57||b[i+1]!==2||len>4096){i++;continue}
+      if(b.length-i<8+len)break;
+      this.frame(b[i+2],b[i+3],b[i+4]|b[i+5]<<8,b.slice(i+8,i+8+len));i+=8+len}
+    this.buf=b.slice(i)}
+  frame(type,flags,seq,data){
+    const j=this.job;if(!j||j.seq!==seq)return;
+    if(type===T.RSP){try{j.head=JSON.parse(new TextDecoder().decode(data))}catch{this.end(new Error("bad reply"))}return}
+    if(type!==T.BODY)return;
+    if(flags>>4!==j.next){this.end(new Error("lost packet"));this.write(T.ABORT,seq).catch(()=>{});return}
+    j.next=j.next+1&15;j.parts.push(data);j.got+=data.length;
+    if(flags&1)return this.end();
+    if(j.got-j.paid>=4096){j.paid=j.got;const p=new Uint8Array(4);new DataView(p.buffer).setUint32(0,j.got,true);this.write(T.CREDIT,seq,p).catch(()=>{})}}
+  end(err){const j=this.job;if(!j)return;this.job=null;clearTimeout(j.timer);
+    if(err)return j.no(err);if(!j.head)return j.no(new Error("no reply head"));
+    const all=new Uint8Array(j.got);let o=0;for(const p of j.parts){all.set(p,o);o+=p.length}
+    j.ok({status:j.head.s,err:j.head.err,text:new TextDecoder().decode(all)})}
+  async get(path){
+    if(this.job)throw new Error("busy");
+    const seq=this.seq=this.seq+1&0xffff;
+    const done=new Promise((ok,no)=>{this.job={seq,ok,no,head:null,parts:[],got:0,paid:0,next:0,
+      timer:setTimeout(()=>{this.write(T.ABORT,seq).catch(()=>{});this.end(new Error("timed out"))},8000)}});
+    this.write(T.REQ,seq,new TextEncoder().encode(JSON.stringify({m:"GET",p:path}))).catch(e=>this.end(e));
+    const r=await done;
+    if(r.status!==200){const e=new Error(path+" answered "+r.status+(r.err?" "+r.err:""));e.status=r.status;throw e}
+    return JSON.parse(r.text)}
+}
+let dev=null,tun=null,wanted=false,running=false;
+const uuid=n=>"0000"+n.toString(16)+"-0000-1000-8000-00805f9b34fb";
+async function open(){
+  const g=await dev.gatt.connect();log("link up");
+  const svc=await g.getPrimaryService(uuid(0xfff0));let rx,tx;
+  try{rx=await svc.getCharacteristic(uuid(0xfff3));tx=await svc.getCharacteristic(uuid(0xfff4))}
+  catch(e){if(e.name==="NotFoundError"){const x=new Error("no API channel");x.fatal="This WiCAN isn't offering its data over Bluetooth. Update its firmware, then remove it from your phone's Bluetooth list and pair again.";throw x}throw e}
+  const t=new Tunnel(tx);
+  if(rx._h)rx.removeEventListener("characteristicvaluechanged",rx._h);
+  rx._h=e=>{if(tun===t||!tun)t.feed(e.target.value)};rx.addEventListener("characteristicvaluechanged",rx._h);
+  await rx.startNotifications();log("listening");tun=t}
+function dropped(){log("link lost");if(wanted&&stateText!=="Connecting")setState("Reconnecting");const t=tun;tun=null;if(t)t.end(new Error("disconnected"))}
+async function run(){
+  if(running)return;running=true;let ever=false,tries=0;
+  while(wanted){
+    try{
+      if(!tun||!dev.gatt.connected){setState(ever?"Reconnecting":"Connecting");await open()}
+      await poll(()=>{if(!ever){ever=true;say("")}tries=0;setState("Connected")});
+    }catch(e){
+      log((e.name||"Error")+": "+e.message);tun=null;
+      try{dev.gatt.disconnect()}catch{}
+      if(!wanted)break;
+      if(e.fatal||e.status===401){wanted=false;say(e.fatal||"WiCAN refused the request. Choose your own Bluetooth passkey in its settings (not 123456), then pair again.");break}
+      tries++;
+      /* WiCAN makes new pairings wait after repeated failures, so stop early until one has worked */
+      if(!ever&&tries>=3){wanted=false;say("Couldn't connect. Pair your phone first: press the WiCAN button briefly, then pair it in your phone's Bluetooth settings. Close any other app using it, and try again.");break}
+      if(!ever)say("If your phone asks, enter your WiCAN passkey.");
+      await sleep(ever?Math.min(10000,700*tries):1500*tries)}
+  }
+  running=false;if(!wanted){setState("Settings");buttons(true)}}
+
+/* ---------- readings ---------- */
+const P=new Map();           /* name -> {v,unit,at} : at = when the truck last answered it */
+let info={},lastSample=0;
+async function poll(ok){
+  let full=0,bad=0;
+  while(wanted&&tun){
+    const t0=performance.now();
+    try{
+      if(t0-full>3000||!full){ingestFull(await tun.get("/api/autopid"));full=t0}
+      else ingestFast(await tun.get("/api/autopid/data"));
+      bad=0;ok();sample();
+    }catch(e){if(!tun||e.status===401||++bad>=3)throw e;log("retry: "+e.message)}
+    await sleep(Math.max(60,300-(performance.now()-t0)))}
+  if(wanted)throw new Error("link closed")}
+function ingestFull(j){const now=performance.now(),s=j.stats||{};info=s;
+  const seen=new Set();
+  for(const p of j.params||[]){seen.add(p.name);P.set(p.name,{v:p.value==null?null:Number(p.value),unit:p.unit||"",at:p.ts_us?now-(s.now_us-p.ts_us)/1000:0})}
+  for(const k of P.keys())if(!seen.has(k))P.delete(k)}
+function ingestFast(j){for(const k in j){const p=P.get(k);if(p&&j[k]!=null)p.v=Number(j[k])}}
+
+const ROLES={
+  rate:{label:"Fuel rate",re:[/^fuel.?rate$/i,/fuel.*rate/i],max:15},
+  mpg:{label:"Fuel economy",re:[/instant.*mpg/i,/mpg|fuel.?economy/i],max:15},
+  speed:{label:"Speed",re:[/vehicle.?speed/i,/^speed$/i],max:15},
+  cool:{label:"Coolant",re:[/engine.?coolant.?temp/i,/coolant/i],max:120},
+  out:{label:"Outside",re:[/^outside.?temp$/i,/outside|ambient/i],max:120}};
+const pick=store.get("map",{});
+function nameFor(r){
+  if(pick[r]&&P.has(pick[r]))return pick[r];
+  for(const re of ROLES[r].re)for(const n of P.keys())if(re.test(n))return n;
+  return null}
+function read(r){const n=nameFor(r),p=n&&P.get(n);
+  if(!p||p.v==null||!isFinite(p.v)||performance.now()-p.at>ROLES[r].max*1000)return null;
+  return {v:p.v,u:p.unit.toLowerCase().replace(/[\s°]/g,"")}}
+const tempF=x=>x&&(/f$/.test(x.u)?x.v:x.v*1.8+32);
+function mph(){const x=read("speed");if(x)return /mph|mi\/h/.test(x.u)?x.v:x.v*.621371;
+  const w=[...P].filter(([n,p])=>/^wheel.?speed/i.test(n)&&p.v!=null&&performance.now()-p.at<15000);
+  return w.length?w.reduce((a,[,p])=>a+p.v*(/km/i.test(p.unit)?.621371:1),0)/w.length:null}
+function gph(){const x=read("rate");if(!x)return null;
+  if(/^g\/s$/.test(x.u))return x.v*3600/2820;if(/^l\/h$/.test(x.u))return x.v*.264172;return x.v}
+
+/* ---------- smoothing and trip ---------- */
+const S={mph:null,gph:null,mpg:null,cool:null,out:null};let smV=null,smF=null;
+const GAP=2*3600e3,newTrip=()=>({mi:0,gal:0,at:Date.now()});
+let trip=store.get("trip",newTrip());if(Date.now()-trip.at>GAP)trip=newTrip();
+let demoTrip=null,saveAt=0;
+function sample(){
+  const now=performance.now(),dt=lastSample?Math.min(5,(now-lastSample)/1000):0;lastSample=now;
+  const v=mph(),f=gph(),k=dt?1-Math.exp(-dt/3):1;
+  smV=v==null?null:smV==null?v:smV+(v-smV)*k;smF=f==null?null:smF==null?f:smF+(f-smF)*k;
+  S.mph=v;S.gph=f;
+  if(smV!=null&&smF!=null)S.mpg=v<1?0:smF<.02?99:Math.min(99,smV/smF);
+  else{const m=read("mpg");S.mpg=m?Math.min(99,m.v):null}
+  S.cool=tempF(read("cool"));S.out=tempF(read("out"));
+  if(v!=null&&f!=null&&dt){let t=demoTrip||trip;
+    if(!demoTrip&&Date.now()-trip.at>GAP)t=trip=newTrip();
+    t.mi+=v*dt/3600;t.gal+=f*dt/3600;t.at=Date.now();
+    if(!demoTrip&&now-saveAt>10000){saveAt=now;store.set("trip",trip)}}
+  draw()}
+
+/* ---------- drawing ---------- */
+let hero=store.get("hero","mpg");
+function put(el,val,lab,hot){el.querySelector(".num").textContent=val==null?"–":Math.round(val);
+  if(lab!=null)el.querySelector(".lab").textContent=lab;
+  el.classList.toggle("off",val==null);el.classList.toggle("hot",!!hot)}
+function draw(){
+  const t=demoTrip||trip,avg=t.mi>=.2&&t.gal>0?t.mi/t.gal:null;
+  const cell={mpg:[S.mpg,"mpg"+(avg?", "+avg.toFixed(1)+" this trip":"")],mph:[S.mph,"mph"]},other=hero==="mpg"?"mph":"mpg";
+  put($("A"),...cell[hero]);put($("B"),...cell[other]);
+  put($("cool"),S.cool,S.cool>=230?"coolant hot":"coolant",S.cool>=230);put($("out"),S.out)}
+function blank(){for(const k in S)S[k]=null;smV=smF=null;lastSample=0;draw()}
+let stateText="";
+function setState(s){
+  if(s==="Connected"&&info.paused_voltage)s="Truck is off";
+  if(s==="Reconnecting"||s==="Connecting")blank();
+  if(s===stateText)return;stateText=s;$("state").textContent=s;buttons(s==="Settings")}
+function buttons(on){$("acts").hidden=!on;if(on)blank()}
+$("B").onclick=()=>{hero=hero==="mpg"?"mph":"mpg";store.set("hero",hero);draw()};
+/* nudge the picture a little each minute so nothing burns into an OLED screen */
+setInterval(()=>{const m=Math.floor(Date.now()/6e4);$("dash").style.transform=`translate(${m%5-2}px,${(m>>1)%5-2}px)`},6e4);
+
+/* ---------- connect ---------- */
+let lock=null;
+async function awake(){try{if(document.visibilityState==="visible"&&(wanted||demoTrip)&&(!lock||lock.released))lock=await navigator.wakeLock.request("screen")}catch(e){log("screen lock: "+e.message)}}
+document.addEventListener("visibilitychange",awake);
+async function start(d){dev=d;d.removeEventListener("gattserverdisconnected",dropped);d.addEventListener("gattserverdisconnected",dropped);
+  stopDemo();wanted=true;say("");buttons(false);awake();run()}
+$("go").onclick=async()=>{
+  if(!navigator.bluetooth){say(window.isSecureContext?"This browser can't use Bluetooth. Open this page in Chrome on Android.":"Bluetooth needs a secure page. Open this from an https address.");return}
+  if(running)return;
+  try{const d=await navigator.bluetooth.requestDevice({filters:[{namePrefix:"WiC_"},{services:[uuid(0xfff0)]}],optionalServices:[uuid(0xfff0)]});log("chose "+d.name);start(d)}
+  catch(e){log(e.name+": "+e.message);if(e.name!=="NotFoundError")say("Chrome couldn't open Bluetooth. Check that Bluetooth is on and that Chrome is allowed to find nearby devices.")}};
+
+/* ---------- demo ---------- */
+let demoT=0;
+function stopDemo(){clearInterval(demoT);demoT=0;if(demoTrip){demoTrip=null;P.clear();blank()}}
+$("demo").onclick=()=>{demoTrip=newTrip();demoTrip.mi=11.3;demoTrip.gal=.594;let s=0;P.clear();setState("Demo, tap to stop");say("");awake();
+  const step=()=>{s+=.3;const v=47+16*Math.sin(s/9)+3*Math.sin(s/2.3),g=Math.max(.4,2.3+1.7*Math.sin(s/9+1.2)+.5*Math.sin(s/1.7)),at=performance.now();
+    const set=(n,x,u)=>P.set(n,{v:x,unit:u,at});set("Fuel Rate",g,"gal/h");set("VehicleSpeed",v*1.609,"km/h");set("EngineCoolantTemp",90+2*Math.sin(s/30),"degC");set("Outside Temp",34,"°F");sample()};
+  step();demoT=setInterval(step,300)};
+
+/* ---------- settings ---------- */
+$("state").onclick=()=>{if(demoTrip){stopDemo();setState("Settings");return}
+  $("maps").replaceChildren(...Object.entries(ROLES).map(([r,o])=>{const l=document.createElement("label"),s=document.createElement("select");l.append(o.label,s);
+    const saved=P.size||!pick[r]?null:pick[r],auto=(()=>{const k=pick[r];delete pick[r];const n=nameFor(r);if(k)pick[r]=k;return n})();
+    s.add(new Option(auto?"Auto: "+auto:"Auto",""));for(const n of [...P.keys(),...(saved?[saved]:[])])s.add(new Option(n,n));s.value=pick[r]||"";
+    s.onchange=()=>{if(s.value)pick[r]=s.value;else delete pick[r];store.set("map",pick);smV=smF=null};return l}));
+  $("tripinfo").textContent=`${trip.mi.toFixed(1)} miles on ${trip.gal.toFixed(2)} gallons. A new trip starts after two hours without data.`;
+  $("drop").hidden=!wanted;$("log").textContent=logs.join("\n")||"Nothing yet.";$("dlg").showModal()};
+$("close").onclick=()=>$("dlg").close();
+$("reset").onclick=()=>{trip=newTrip();store.set("trip",trip);$("tripinfo").textContent="Trip reset.";draw()};
+$("drop").onclick=()=>{wanted=false;try{dev.gatt.disconnect()}catch{}$("dlg").close()};
+$("copy").onclick=async()=>{const t=logs.join("\n")+"\n"+[...P].map(([n,p])=>`${n} = ${p.v} ${p.unit}`).join("\n")+"\n"+navigator.userAgent;
+  try{await navigator.clipboard.writeText(t);$("copy").textContent="Copied"}catch{$("copy").textContent="Select the text above to copy it"}setTimeout(()=>$("copy").textContent="Copy log",2500)};
+draw();log("ready");
+if("serviceWorker"in navigator&&window.isSecureContext)navigator.serviceWorker.register("sw.js").catch(e=>log("offline copy: "+e.message));
+/* some Chrome versions let a page find a WiCAN it already knows without asking */
+if(navigator.bluetooth?.getDevices)navigator.bluetooth.getDevices().then(l=>{const d=l.find(x=>(x.name||"").startsWith("WiC_"));if(d&&!running&&!demoTrip){log("known "+d.name);start(d)}}).catch(()=>{});
+</script>
+</body>
+</html>
