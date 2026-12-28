@@ -29,7 +29,7 @@ button{background:none;border:0;padding:0;text-align:left;cursor:pointer}
 .big .lab{font-size:20px}
 .off .num{color:#55544f}
 #hist{display:block;width:100%;padding:8px 0 4px}
-.plot{display:block;width:100%;height:clamp(52px,10dvh,92px);overflow:hidden}
+.plot{display:block;width:100%;height:clamp(56px,13dvh,124px);overflow:hidden}
 .plot .fill{fill:#2b2a27}.plot .line{fill:none;stroke:var(--ink);stroke-width:1.5;stroke-linejoin:round}.plot .avg{stroke:var(--dim);stroke-width:1;stroke-dasharray:3 4}
 .plot *{vector-effect:non-scaling-stroke}
 #hist .lab{display:block;font-size:15px;margin-top:6px}
@@ -296,16 +296,20 @@ let hero=store.get("hero","mpg");
 function put(el,val,lab,hot){el.querySelector(".num").textContent=val==null?"–":Math.round(val);
   if(lab!=null)el.querySelector(".lab").textContent=lab;
   el.classList.toggle("off",val==null);el.classList.toggle("hot",!!hot)}
-/* Filled line of mpg over time. The dashed line is the trip average, 40% of the way up, and coasting
-   runs off the top. A pause in the data leaves a gap. */
+/* Filled line of mpg over time, scaled so the highest point on screen fits. The dashed line is the trip
+   average, and a pause in the data leaves a gap. Returns the mpg at the top edge. */
 function plot(el,pts,avg,from,to,step){
-  if(!avg||!pts.length){el.innerHTML='<line class="avg" x1="0" x2="1000" y1="99" y2="99"/>';return}
-  const runs=[];let last=null;
+  const runs=[];let last=null,hi=0;
   for(const [t,m,g] of pts){if(t+step<from)continue;
-    const x=Math.max(0,(t+step-from)/(to-from)*1000),q=g>0?m/g:0,y=100-Math.min(98,q/avg*40);
-    if(last==null||t-last>step*2.5)runs.push([]);runs[runs.length-1].push(x.toFixed(1)+" "+y.toFixed(1));last=t}
-  el.innerHTML=runs.map(k=>{const a=k[0].split(" ")[0],b=k[k.length-1].split(" ")[0],d="M"+k.join("L");
-    return `<path class="fill" d="${d}L${b} 100L${a} 100Z"/><path class="line" d="${d}"/>`}).join("")+'<line class="avg" x1="0" x2="1000" y1="60" y2="60"/>'}
+    if(last==null||t-last>step*2.5)runs.push([]);runs[runs.length-1].push([t,m,g]);last=t}
+  /* fuel flow and speed arrive slightly out of step, so blend each point with its neighbours */
+  const lines=runs.map(k=>k.map(([t],n)=>{let m=0,g=0;for(let q=Math.max(0,n-1);q<=Math.min(k.length-1,n+1);q++){m+=k[q][1];g+=k[q][2]}
+    const v=g>0?Math.min(99,m/g):0;hi=Math.max(hi,v);return [Math.max(0,(t+step-from)/(to-from)*1000),v]}));
+  if(!lines.length){el.innerHTML='<line class="avg" x1="0" x2="1000" y1="99" y2="99"/>';return 0}
+  const top=[20,25,30,40,50,60,80,100].find(n=>n>=Math.max(hi,avg||0)*1.04)||100,y=v=>(98.5-v/top*97).toFixed(1);
+  el.innerHTML=lines.map(k=>{const d="M"+k.map(c=>c[0].toFixed(1)+" "+y(c[1])).join("L");
+    return `<path class="fill" d="${d}L${k[k.length-1][0].toFixed(1)} 100L${k[0][0].toFixed(1)} 100Z"/><path class="line" d="${d}"/>`}).join("")+(avg?`<line class="avg" x1="0" x2="1000" y1="${y(avg)}" y2="${y(avg)}"/>`:"");
+  return top}
 let plotAt=0;
 const span=ms=>{const m=Math.round(ms/6e4);return m<60?m+" min":Math.floor(m/60)+" h "+m%60+" min"};
 function draw(){
@@ -315,8 +319,8 @@ function draw(){
   put($("cool"),S.cool,S.cool>=230?"coolant hot":"coolant",S.cool>=230);put($("out"),S.out,air||demoTrip||S.out==null?"outside":"outside, settling");
   put($("gear"),gear);
   $("tmi").textContent=t.mi.toFixed(1);$("tgal").textContent=t.gal.toFixed(2);
-  const n=Date.now();if(n-plotAt>900||n<plotAt){plotAt=n;plot($("plot"),t.h.slice(-Math.ceil(SPAN/STEP)-5,t.h.length>1?-1:undefined),avg,n-SPAN,n,STEP);
-    $("histlab").textContent=avg?"last 10 minutes":"mpg history starts as you drive"}}
+  const n=Date.now();if(n-plotAt>900||n<plotAt){plotAt=n;const top=plot($("plot"),t.h.slice(-Math.ceil(SPAN/STEP)-5,t.h.length>1?-1:undefined),avg,n-SPAN,n,STEP);
+    $("histlab").textContent=top?`last 10 minutes, top is ${top} mpg`:"mpg history starts as you drive"}}
 function blank(){plotAt=0;for(const k in S)S[k]=null;smV=smF=null;lastSample=0;gear=ratio=null;gRun=0;draw()}
 let stateText="";
 function setState(s){
@@ -361,8 +365,8 @@ $("tire").onchange=e=>{const n=parseFloat(e.target.value);if(n>=-30&&n<=50){tire
 $("hist").onclick=()=>{const t=demoTrip||trip,avg=t.mi>=.2&&t.gal>0?t.mi/t.gal:null;$("hdlg").showModal();
   const h=t.h,a=h.length?h[0][0]:0,z=h.length?h[h.length-1][0]+STEP:1,w=Math.max(STEP,Math.ceil((z-a)/300/STEP)*STEP),g=[];
   for(const [x,m,f] of h){const q=a+Math.floor((x-a)/w)*w,e=g[g.length-1];if(e&&e[0]===q){e[1]+=m;e[2]+=f}else g.push([q,m,f])}
-  plot($("plot2"),g,avg,a,z,w);
-  $("hinfo").textContent=avg?`${avg.toFixed(1)} mpg over ${t.mi.toFixed(1)} miles. ${span(z-a)} on the clock. The dashed line is the average, and the top is ${Math.round(avg*2.45)} mpg.`:"Nothing to show yet. The line appears as you drive.";
+  const top=plot($("plot2"),g,avg,a,z,w);
+  $("hinfo").textContent=avg?`${avg.toFixed(1)} mpg over ${t.mi.toFixed(1)} miles. ${span(z-a)} on the clock. The dashed line is the average, and the top is ${top} mpg.`:"Nothing to show yet. The line appears as you drive.";
   $("trips").replaceChildren(...[...trips].reverse().map(x=>{const l=document.createElement("li");for(const s of [new Date(x.at).toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"}),x.mi.toFixed(1)+" mi, "+x.gal.toFixed(2)+" gal",x.gal>0?(x.mi/x.gal).toFixed(1):"–"]){const e=document.createElement("span");e.textContent=s;l.append(e)}return l}));
   if(!trips.length){const l=document.createElement("p");l.textContent="Each drive is saved here the next time you start the engine.";$("trips").replaceChildren(l)}};
 $("hclose").onclick=()=>$("hdlg").close();
