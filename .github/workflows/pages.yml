@@ -1,0 +1,45 @@
+name: Publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the font and icons
+        run: |
+          npm pack --silent @fontsource/b612@6.0.0
+          tar -xzf fontsource-b612-6.0.0.tgz package/files/b612-latin-400-normal.woff2
+          cp package/files/b612-latin-400-normal.woff2 site/b612.woff2
+          python3 -m pip install --quiet --break-system-packages pillow
+          python3 tools/make_icons.py site
+
+      - name: Check the site
+        run: |
+          python3 -m json.tool site/manifest.webmanifest > /dev/null
+          node --check site/sw.js
+          for f in index.html sw.js b612.woff2 manifest.webmanifest icon-192.png icon-512.png; do test -s "site/$f"; done
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v5
