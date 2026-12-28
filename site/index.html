@@ -214,6 +214,7 @@ const ROLES={
   out:{label:"Outside",re:[/^outside.?temp$/i,/outside|ambient/i],max:120},
   ratio:{label:"Gear ratio",re:[/^gear.?ratio$/i],max:6},
   clutch:{label:"Clutch",re:[/^clutch/i],max:6},
+  run:{label:"Engine time",re:[/^engine.?run.?time$/i,/(time|run).*engine.?start/i,/engine.*run.?time/i],max:15},
   low:{label:"4Lo",re:[/^4lo$/i,/^low.?range$/i],max:30}};
 const pick=store.get("map",{});
 function nameFor(r){
@@ -255,12 +256,24 @@ function steadyAir(raw,v,dt){
 
 /* ---------- smoothing and trip ---------- */
 const S={mph:null,gph:null,mpg:null,cool:null,out:null};let smV=null,smF=null;
-const GAP=2*3600e3,newTrip=()=>({mi:0,gal:0,at:Date.now(),h:[]});
+/* A trip is one drive: it ends when the engine is started again. The truck reports seconds since the engine
+   started, so this works even if the phone was put away in between, and a Bluetooth dropout changes nothing.
+   Without that reading, 20 s of silence from the truck or a 10 minute break counts as switched off. */
+let quiet=0;
+function newDrive(running,live,dt){
+  const x=read("run"),now=Date.now();
+  if(x){quiet=0;if(!running||x.v<2)return false;
+    const start=now-x.v*1000,fresh=start>trip.at+5000||(trip.start&&start>trip.start+30000);
+    if(!fresh&&!trip.start)trip.start=start;
+    return fresh?start:false}
+  if(!live){quiet+=dt;return false}
+  const off=quiet>=20||now-trip.at>10*60e3;if(running)quiet=0;return off&&running?now:false}
+const newTrip=()=>({mi:0,gal:0,at:Date.now(),h:[]});
 /* one history point = [when it started, miles, gallons], STEP ms long */
 const STEP=2000,SPAN=10*60e3;let trips=store.get("trips",[]);
 const saveTrip=()=>store.set("trip",{...trip,h:trip.h.map(p=>[p[0],+p[1].toFixed(5),+p[2].toFixed(6)])});
-function endTrip(){if(trip.mi>=1){trips.push({at:trip.at,mi:+trip.mi.toFixed(1),gal:+trip.gal.toFixed(3)});trips=trips.slice(-60);store.set("trips",trips)}trip=newTrip();store.set("trip",trip)}
-let trip=store.get("trip",newTrip());trip.h=trip.h||[];delete trip.b;if(Date.now()-trip.at>GAP)endTrip();
+function endTrip(){if(trip.mi>=.2){trips.push({at:trip.at,mi:+trip.mi.toFixed(1),gal:+trip.gal.toFixed(3)});trips=trips.slice(-200);store.set("trips",trips)}trip=newTrip();store.set("trip",trip)}
+let trip=store.get("trip",newTrip());trip.h=trip.h||[];delete trip.b;
 let demoTrip=null,saveAt=0;
 function sample(){
   const now=performance.now(),dt=lastSample?Math.min(5,(now-lastSample)/1000):0;lastSample=now;
@@ -270,8 +283,9 @@ function sample(){
   if(smV!=null&&smF!=null)S.mpg=v<1?0:smF<.02?99:Math.min(99,smV/smF);
   else{const m=read("mpg");S.mpg=m?Math.min(99,m.v*grow()):null}
   S.cool=tempF(read("cool"));S.out=steadyAir(tempF(read("out")),v,dt);findGear(raw);
-  if(v!=null&&f!=null&&dt){let t=demoTrip||trip;
-    if(!demoTrip&&Date.now()-trip.at>GAP){endTrip();t=trip}
+  const live=v!=null&&f!=null,running=live&&(v>=1||f>=.15);
+  if(!demoTrip){const n=newDrive(running,live,dt);if(n){log("new trip, engine started");endTrip();trip.start=n}}
+  if(running&&dt){const t=demoTrip||trip;
     const m=v*dt/3600,g=f*dt/3600;t.mi+=m;t.gal+=g;t.at=Date.now();
     const at=Date.now();let b=t.h[t.h.length-1];if(!b||at-b[0]>=STEP){b=[at,0,0];t.h.push(b);if(t.h.length>9000)t.h.shift()}b[1]+=m;b[2]+=g;
     if(!demoTrip&&now-saveAt>10000){saveAt=now;saveTrip()}}
@@ -340,7 +354,7 @@ $("state").onclick=()=>{if(demoTrip){stopDemo();setState("Settings");return}
     const saved=P.size||!pick[r]?null:pick[r],auto=(()=>{const k=pick[r];delete pick[r];const n=nameFor(r);if(k)pick[r]=k;return n})();
     s.add(new Option(auto?"Auto: "+auto:"Auto",""));for(const n of [...P.keys(),...(saved?[saved]:[])])s.add(new Option(n,n));s.value=pick[r]||"";
     s.onchange=()=>{if(s.value)pick[r]=s.value;else delete pick[r];store.set("map",pick);smV=smF=null};return l}));
-  $("tripinfo").textContent=`${trip.mi.toFixed(1)} miles on ${trip.gal.toFixed(2)} gallons. A new trip starts after two hours without data.`;
+  $("tripinfo").textContent=`${trip.mi.toFixed(1)} miles on ${trip.gal.toFixed(2)} gallons. ${nameFor("run")||!P.size?"A new trip begins each time you start the engine.":"For a reliable reset at every engine start, add Engine Run Time in WiCAN."}`;
   $("tire").value=tire;$("drop").hidden=!wanted;$("log").textContent=logs.join("\n")||"Nothing yet.";$("dlg").showModal()};
 $("close").onclick=()=>$("dlg").close();
 $("tire").onchange=e=>{const n=parseFloat(e.target.value);if(n>=-30&&n<=50){tire=n;store.set("tire",tire)}else e.target.value=tire};
@@ -349,8 +363,8 @@ $("hist").onclick=()=>{const t=demoTrip||trip,avg=t.mi>=.2&&t.gal>0?t.mi/t.gal:n
   for(const [x,m,f] of h){const q=a+Math.floor((x-a)/w)*w,e=g[g.length-1];if(e&&e[0]===q){e[1]+=m;e[2]+=f}else g.push([q,m,f])}
   plot($("plot2"),g,avg,a,z,w);
   $("hinfo").textContent=avg?`${avg.toFixed(1)} mpg over ${t.mi.toFixed(1)} miles. ${span(z-a)} on the clock. The dashed line is the average, and the top is ${Math.round(avg*2.45)} mpg.`:"Nothing to show yet. The line appears as you drive.";
-  $("trips").replaceChildren(...[...trips].reverse().map(x=>{const l=document.createElement("li");for(const s of [new Date(x.at).toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"}),x.mi.toFixed(1)+" mi",(x.mi/x.gal).toFixed(1)]){const e=document.createElement("span");e.textContent=s;l.append(e)}return l}));
-  if(!trips.length){const l=document.createElement("p");l.textContent="Trips of a mile or more are saved here when they end.";$("trips").replaceChildren(l)}};
+  $("trips").replaceChildren(...[...trips].reverse().map(x=>{const l=document.createElement("li");for(const s of [new Date(x.at).toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"}),x.mi.toFixed(1)+" mi, "+x.gal.toFixed(2)+" gal",x.gal>0?(x.mi/x.gal).toFixed(1):"–"]){const e=document.createElement("span");e.textContent=s;l.append(e)}return l}));
+  if(!trips.length){const l=document.createElement("p");l.textContent="Each drive is saved here the next time you start the engine.";$("trips").replaceChildren(l)}};
 $("hclose").onclick=()=>$("hdlg").close();
 $("reset").onclick=()=>{endTrip();$("tripinfo").textContent="Trip reset.";draw()};
 $("drop").onclick=()=>{wanted=false;try{dev.gatt.disconnect()}catch{}$("dlg").close()};
